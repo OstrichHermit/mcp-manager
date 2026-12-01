@@ -234,6 +234,29 @@ Web 管理面板通过 `subprocess.Popen` 直接启动服务进程，无需手�
 - **proxy 类型**：自动运行 `python proxy.py --profile {id} --serve --port {port} --project mcp-manager`
 - **external 类型**：运行配置中指定的 `start_command`
 
+### 开机自启（Windows）
+
+开机自启分两层配合实现：
+
+1. **服务层**：Web 管理面板启动时，按配置自动拉起所有**未在运行**的服务（默认开启；已在运行的服务会跳过，不会重复启动）。受顶层 `autostart` / `autostart_delay` 和 profile 级 `autostart: false` 控制，详见 [配置](#-配置) 章节。
+2. **系统层**：在当前用户的启动文件夹（Startup）里放一个快捷方式，登录后自动运行 `web/start-web.bat` 拉起 Web 管理面板。
+
+**安装开机自启**（在项目根目录执行）：
+
+```powershell
+powershell -ExecutionPolicy Bypass -File scripts\install_autostart.ps1
+```
+
+脚本会在启动文件夹创建 `MCP-Manager-Web.lnk`（指向 `web\start-web.bat`，最小化窗口运行）。
+
+**卸载开机自启**：
+
+```powershell
+powershell -ExecutionPolicy Bypass -File scripts\uninstall_autostart.ps1
+```
+
+**查看自动启动日志**：`web/start-web.bat` 以无窗口方式运行，`print` 输出不可见。自动启动的详细过程（每个服务的启动 / 跳过 / 排除 / 失败）记录在 `logs/web_server.log`。
+
 ## 🔗 接入外部 HTTP 服务器
 
 除了代理已有的 MCP 服务器外，你还可以将外部的本地 HTTP 服务器接入 MCP Manager 体系，并通过 Web 管理面板统一管理。有两种接入方式：
@@ -329,13 +352,17 @@ profiles:
 
 ### proxy/config.yaml
 
-配置文件位于 `proxy/config.yaml`，包含两个顶级段：`web`（Web 管理面板配置）和 `profiles`（服务配置）。
+配置文件位于 `proxy/config.yaml`，包含两个主要顶级段：`web`（Web 管理面板配置）和 `profiles`（服务配置），以及可选的顶层自动启动开关 `autostart` / `autostart_delay`。
 
 ```yaml
 # Web 管理面板配置
 web:
   host: "0.0.0.0"   # 监听地址（默认 0.0.0.0，监听所有网卡）
   port: 8090          # 监听端口
+
+# 自动启动（可选，不写默认开启）
+autostart: true       # Web 服务启动后自动拉起所有"未在运行"的服务
+autostart_delay: 5    # 自动启动前等待的秒数（开机时给网络就绪留时间）
 
 profiles:
   jina-mcp-server: ...
@@ -347,6 +374,13 @@ profiles:
 |------|------|--------|
 | `host` | Web 管理面板监听地址 | `0.0.0.0` |
 | `port` | Web 管理面板监听端口 | `8090` |
+
+**自动启动字段**（顶层，与 `web` / `profiles` 同级）：
+
+| 字段 | 说明 | 默认值 |
+|------|------|--------|
+| `autostart` | Web 服务启动后是否自动拉起所有未运行的服务（不写视为 `true`） | `true` |
+| `autostart_delay` | 自动启动前等待的秒数（开机时给网络就绪留时间） | `5` |
 
 > 💡 **提示**：修改 `web` 配置后需重启 Web 服务（`web/stop-web.bat` → `web/start-web.bat`）。
 
@@ -418,6 +452,7 @@ profiles:
 | `name` | Web 管理面板中的显示名称 | 所有类型 |
 | `type` | 服务类型 | 所有类型（`proxy` / `external`） |
 | `log_file` | 日志文件路径（默认：`proxy/logs/{id}.log`） | 所有类型 |
+| `autostart` | 设为 `false` 可排除单个 profile 不随开机自启（可选，默认 `true`） | 所有类型 |
 
 **proxy 类型字段**：
 

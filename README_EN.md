@@ -234,6 +234,29 @@ The Web Dashboard launches service processes directly via `subprocess.Popen`, no
 - **proxy type**: Automatically runs `python proxy.py --profile {id} --serve --port {port} --project mcp-manager`
 - **external type**: Runs the `start_command` specified in the configuration
 
+### Autostart on boot (Windows)
+
+Autostart on boot is implemented in two layers:
+
+1. **Service layer**: When the Web Dashboard starts, it automatically launches every service that is **not running** (enabled by default; services already running are skipped, never started twice). Controlled by the top-level `autostart` / `autostart_delay` keys and the profile-level `autostart: false` override — see the [Configuration](#-configuration) section.
+2. **System layer**: A shortcut in the current user's Startup folder runs `web/start-web.bat` on logon, which brings up the Web Dashboard.
+
+**Install autostart** (run from the project root):
+
+```powershell
+powershell -ExecutionPolicy Bypass -File scripts\install_autostart.ps1
+```
+
+The script creates `MCP-Manager-Web.lnk` in the Startup folder (pointing to `web\start-web.bat`, minimized window).
+
+**Uninstall autostart**:
+
+```powershell
+powershell -ExecutionPolicy Bypass -File scripts\uninstall_autostart.ps1
+```
+
+**Autostart log**: `web/start-web.bat` runs without a console window, so `print` output is invisible. The autostart details (which services were started / skipped / excluded / failed) are written to `logs/web_server.log`.
+
 ## 🔗 Connecting External HTTP Servers
 
 In addition to proxying existing MCP servers, you can connect external local HTTP servers to the MCP Manager ecosystem and manage them from the Web Dashboard. There are two connection methods:
@@ -331,13 +354,17 @@ profiles:
 
 ### proxy/config.yaml
 
-The configuration file is located at `proxy/config.yaml`, containing two top-level sections: `web` (Web Dashboard configuration) and `profiles` (service configuration).
+The configuration file is located at `proxy/config.yaml`, containing two main top-level sections: `web` (Web Dashboard configuration) and `profiles` (service configuration), plus the optional top-level autostart switches `autostart` / `autostart_delay`.
 
 ```yaml
 # Web Dashboard configuration
 web:
   host: "0.0.0.0"   # Listen address (default: 0.0.0.0, listen on all interfaces)
   port: 8090          # Listen port
+
+# Autostart (optional, enabled by default when omitted)
+autostart: true       # Launch every "not running" service when the Web Server starts
+autostart_delay: 5    # Seconds to wait before autostarting (gives the network time to come up on boot)
 
 profiles:
   jina-mcp-server: ...
@@ -349,6 +376,13 @@ profiles:
 |-------|-------------|---------|
 | `host` | Web Dashboard listen address | `0.0.0.0` |
 | `port` | Web Dashboard listen port | `8090` |
+
+**Autostart fields** (top level, siblings of `web` / `profiles`):
+
+| Field | Description | Default |
+|-------|-------------|---------|
+| `autostart` | Whether to launch all not-yet-running services when the Web Server starts (treated as `true` when omitted) | `true` |
+| `autostart_delay` | Seconds to wait before autostarting (gives the network time to come up on boot) | `5` |
 
 > 💡 **Tip**: Restart the Web service (`web/stop-web.bat` → `web/start-web.bat`) after changing `web` configuration.
 
@@ -420,6 +454,7 @@ profiles:
 | `name` | Display name in Web Dashboard | All |
 | `type` | Service type | All (`proxy` / `external`) |
 | `log_file` | Log file path (default: `proxy/logs/{id}.log`) | All |
+| `autostart` | Set to `false` to exclude a single profile from autostart on boot (optional, default `true`) | All |
 
 **proxy type fields**:
 

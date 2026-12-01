@@ -10,6 +10,7 @@ import socket
 import subprocess
 import sys
 import time
+from contextlib import asynccontextmanager
 from datetime import datetime
 from pathlib import Path
 from typing import Dict, List, Optional
@@ -26,9 +27,11 @@ PROJECT_ROOT = Path(__file__).parent.parent.resolve()
 CONFIG_PATH = PROJECT_ROOT / "proxy" / "config.yaml"
 PROXY_DIR = PROJECT_ROOT / "proxy"
 PROXY_LOG_DIR = PROXY_DIR / "logs"  # proxy 进程的实际日志目录
+WEB_LOG_FILE = PROJECT_ROOT / "logs" / "web_server.log"  # Web Server 自身日志（自动启动记录）
 
 # 确保日志目录存在
 PROXY_LOG_DIR.mkdir(parents=True, exist_ok=True)
+WEB_LOG_FILE.parent.mkdir(parents=True, exist_ok=True)
 
 
 # ============================================================================
@@ -333,11 +336,100 @@ def read_service_logs(log_file: Path, lines: int = 100) -> List[str]:
         return [f'Error reading log: {e}']
 
 
+def _web_log(message: str):
+    """追加写入 Web Server 自身日志文件，同时 print。
+
+    start-web.bat 以 pythonw 无窗口方式运行，print 不可见，
+    自动启动等关键流程靠 logs/web_server.log 排查。
+    写入失败时静默吞掉，不能因为日志影响主流程。
+    """
+    line = f'[{datetime.now().strftime("%Y-%m-%d %H:%M:%S")}] {message}'
+    print(line)
+    try:
+        with open(WEB_LOG_FILE, 'a', encoding='utf-8') as f:
+            f.write(line + '\n')
+    except Exception:
+        pass
+
+
+# ============================================================================
+# 自动启动（开机自启的服务层）
+# ============================================================================
+
+def autostart_services():
+    """Web Server 启动后自动拉起所有"未在运行"的服务。
+
+    同步函数，由 lifespan 丢到后台线程执行（sleep / subprocess 不阻塞事件循环）。
+    - 顶层 autostart: false → 整体关闭；不写视为 true（默认开启）
+    - 顶层 autostart_delay: 自动启动前等待秒数（开机时给网络就绪留时间），默认 5
+    - profile 级 autostart: false → 排除单个 profile
+    已在运行的 profile 只跳过不启动（start_service 不检查运行状态，重复调用会端口冲突）。
+    """
+    try:
+        config = load_proxy_config()
+    except Exception as e:
+        _web_log(f'autostart: failed to load config, aborted: {e}')
+        return
+
+    if not config.get('autostart', True):  # 键不存在视为 True
+        _web_log('autostart disabled by config')
+        return
+
+    delay = config.get('autostart_delay', 5)
+    if delay > 0:
+        _web_log(f'autostart: waiting {delay}s before starting services...')
+        time.sleep(delay)
+
+    started: List[str] = []
+    skipped: List[str] = []    # 已在运行，跳过
+    excluded: List[str] = []   # profile 级 autostart: false，排除
+    failed: List[str] = []
+
+    for profile_id, profile_config in (config.get('profiles') or {}).items():
+        if profile_config.get('autostart', True) is False:
+            excluded.append(profile_id)
+            _web_log(f'autostart: exclude {profile_id} (autostart: false)')
+            continue
+
+        if get_service_status(profile_id, profile_config)['running']:
+            skipped.append(profile_id)
+            _web_log(f'autostart: skip {profile_id} (already running)')
+            continue
+
+        try:
+            start_service(profile_id, profile_config)
+            started.append(profile_id)
+            _web_log(f'autostart: started {profile_id}')
+        except Exception as e:
+            failed.append(profile_id)
+            _web_log(f'autostart: failed to start {profile_id}: {e}')
+        time.sleep(1)  # 每个服务间隔 1 秒再启下一个
+
+    _web_log(
+        f'autostart summary: started={started} skipped={skipped} '
+        f'excluded={excluded} failed={failed}'
+    )
+
+
 # ============================================================================
 # FastAPI 应用
 # ============================================================================
 
-app = FastAPI(title="MCP Manager", description="MCP 服务器管理、代理与监控界面")
+_autostart_task = None
+
+
+@asynccontextmanager
+async def lifespan(app: FastAPI):
+    """应用启动时在后台线程执行 autostart_services，不阻塞事件循环。
+
+    run_in_executor 返回的 future 存到模块变量，防止被回收。
+    """
+    global _autostart_task
+    _autostart_task = asyncio.get_running_loop().run_in_executor(None, autostart_services)
+    yield
+
+
+app = FastAPI(title="MCP Manager", description="MCP 服务器管理、代理与监控界面", lifespan=lifespan)
 
 app.add_middleware(
     CORSMiddleware,
@@ -621,6 +713,7 @@ def run_server(host: str = '0.0.0.0', port: int = 8090):
     print(f'MCP Manager Web Server starting on http://{host}:{port}')
     print(f'Config: {CONFIG_PATH}')
     print(f'Logs: {PROXY_LOG_DIR}')
+    print(f'Autostart log: {WEB_LOG_FILE}')
 
     uvicorn.run(
         app,
